@@ -30,7 +30,7 @@ data class ScriptWorkflowDraft(
     val visualSourceMode: VisualSourceMode = VisualSourceMode.STOCK_AND_AI,
     val voiceId: String = "Charon",
     val voiceSpeed: Float = 1.0f,
-    val language: AppLanguage = AppLanguage.MARATHI,
+    val language: AppLanguage = AppLanguage.ENGLISH,
     val captionStyle: CaptionStyle = CaptionStyle.HORMOZI_BOLD,
     val isLongMode: Boolean = false,
     val customMinutes: Float = 2.0f,
@@ -65,7 +65,7 @@ data class AudioWorkflowDraft(
     val transcriptSegments: List<TranscriptSegment> = emptyList(),
     val editedTranscript: String = "",
     val autoDetectLanguage: Boolean = true,
-    val language: AppLanguage = AppLanguage.MARATHI,
+    val language: AppLanguage = AppLanguage.ENGLISH,
     val replaceWithAiVoice: Boolean = false,
     val orientation: VideoOrientation = VideoOrientation.PORTRAIT_9_16,
     val template: VideoTemplate = VideoTemplate.DOCUMENTARY,
@@ -180,7 +180,6 @@ class DrishyaViewModel(application: Application) : AndroidViewModel(application)
                 _scriptDraft.update { d ->
                     if (d.script.isBlank()) {
                         d.copy(
-                            language = prefs.uiLanguage,
                             voiceId = prefs.defaultVoiceId,
                             voiceSpeed = prefs.voiceSpeed
                         )
@@ -189,7 +188,6 @@ class DrishyaViewModel(application: Application) : AndroidViewModel(application)
                 _audioDraft.update { d ->
                     if (d.importedAudio == null) {
                         d.copy(
-                            language = prefs.uiLanguage,
                             voiceId = prefs.defaultVoiceId,
                             voiceSpeed = prefs.voiceSpeed
                         )

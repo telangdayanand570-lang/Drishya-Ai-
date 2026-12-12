@@ -1,13 +1,13 @@
 package com.example.drishya.model
 
 enum class AppLanguage(val code: String, val nativeLabel: String, val englishName: String, val isDevanagari: Boolean) {
+    ENGLISH("en", "English", "English", false),
     MARATHI("mr", "मराठी", "Marathi", true),
-    HINDI("hi", "हिंदी", "Hindi", true),
-    ENGLISH("en", "English", "English", false);
+    HINDI("hi", "हिंदी", "Hindi", true);
 
     companion object {
         fun fromCode(code: String?): AppLanguage =
-            entries.firstOrNull { it.code == code } ?: MARATHI
+            entries.firstOrNull { it.code == code } ?: ENGLISH
     }
 }
 
@@ -359,7 +359,7 @@ data class UserPreferences(
     val userName: String = "",
     val avatarUri: String? = null,
     val hasCompletedOnboarding: Boolean = false,
-    val uiLanguage: AppLanguage = AppLanguage.MARATHI,
+    val uiLanguage: AppLanguage = AppLanguage.ENGLISH,
     val darkTheme: Boolean = false,
     val geminiApiKey: String = "",
     val pexelsApiKey: String = "",
@@ -376,7 +376,7 @@ data class DrishyaProject(
     val workflowType: WorkflowType,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val language: AppLanguage = AppLanguage.MARATHI,
+    val language: AppLanguage = AppLanguage.ENGLISH,
     val template: VideoTemplate = VideoTemplate.DOCUMENTARY,
     val orientation: VideoOrientation = VideoOrientation.PORTRAIT_9_16,
     val visualSourceMode: VisualSourceMode = VisualSourceMode.STOCK_AND_AI,
