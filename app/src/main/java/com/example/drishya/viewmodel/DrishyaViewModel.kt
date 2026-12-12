@@ -120,6 +120,12 @@ data class SeriesUiState(
     val errorMessage: String? = null
 )
 
+sealed interface GeminiKeyTestUiState {
+    data object Idle : GeminiKeyTestUiState
+    data object Testing : GeminiKeyTestUiState
+    data class Result(val ok: Boolean, val message: String) : GeminiKeyTestUiState
+}
+
 class DrishyaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = DrishyaDatabase.getInstance(application)
@@ -170,13 +176,31 @@ class DrishyaViewModel(application: Application) : AndroidViewModel(application)
     private val _isBusyAction = MutableStateFlow(false)
     val isBusyAction: StateFlow<Boolean> = _isBusyAction.asStateFlow()
 
+    private val _geminiKeyTestState = MutableStateFlow<GeminiKeyTestUiState>(GeminiKeyTestUiState.Idle)
+    val geminiKeyTestState: StateFlow<GeminiKeyTestUiState> = _geminiKeyTestState.asStateFlow()
+
+    private val _availableVoices = MutableStateFlow(DrishyaVoices.all)
+    val availableVoices: StateFlow<List<VoiceOption>> = _availableVoices.asStateFlow()
+
     private var activeGenerationJob: Job? = null
     private var activeExportJob: Job? = null
     private var recordingTickerJob: Job? = null
 
     init {
+        geminiEngine.onModelAutoRecovered = { isTts, recoveredModel ->
+            viewModelScope.launch {
+                val cur = preferences.value
+                val nextText = if (!isTts) recoveredModel else cur.geminiTextModel
+                val nextTts = if (isTts) recoveredModel else cur.geminiTtsModel
+                prefsRepo.saveGeminiModels(nextText, nextTts)
+            }
+        }
+        geminiEngine.onStatusHint = { hint ->
+            showToast(hint)
+        }
         viewModelScope.launch {
             preferences.collect { prefs ->
+                geminiEngine.setConfiguredModels(prefs.geminiTextModel, prefs.geminiTtsModel)
                 _scriptDraft.update { d ->
                     if (d.script.isBlank()) {
                         d.copy(
@@ -213,7 +237,32 @@ class DrishyaViewModel(application: Application) : AndroidViewModel(application)
     fun setDarkTheme(dark: Boolean) = viewModelScope.launch { prefsRepo.setDarkTheme(dark) }
     fun saveApiKeys(gemini: String, pexels: String, pixabay: String) = viewModelScope.launch {
         prefsRepo.saveApiKeys(gemini, pexels, pixabay)
+        if (gemini.isNotBlank()) {
+            launch {
+                val voices = geminiEngine.fetchAvailableVoices(gemini)
+                if (voices.isNotEmpty()) _availableVoices.value = voices
+            }
+        }
         showToast("API keys saved locally on device")
+    }
+    fun saveGeminiModels(textModel: String, ttsModel: String) = viewModelScope.launch {
+        prefsRepo.saveGeminiModels(textModel, ttsModel)
+        geminiEngine.setConfiguredModels(textModel, ttsModel)
+    }
+    fun resetGeminiModels() = viewModelScope.launch {
+        prefsRepo.resetGeminiModels()
+        geminiEngine.setConfiguredModels(GeminiConfig.TEXT_MODEL, GeminiConfig.TTS_MODEL)
+        _geminiKeyTestState.value = GeminiKeyTestUiState.Idle
+        showToast("Gemini models reset to default")
+    }
+    fun testGeminiApiKey(apiKey: String) = viewModelScope.launch {
+        _geminiKeyTestState.value = GeminiKeyTestUiState.Testing
+        val res = geminiEngine.testApiKey(apiKey)
+        _geminiKeyTestState.value = GeminiKeyTestUiState.Result(ok = res.ok, message = res.message)
+        if (res.ok) {
+            val voices = geminiEngine.fetchAvailableVoices(apiKey)
+            if (voices.isNotEmpty()) _availableVoices.value = voices
+        }
     }
     fun saveVoicePrefs(voiceId: String, speed: Float) = viewModelScope.launch {
         prefsRepo.saveVoicePreferences(voiceId, speed)

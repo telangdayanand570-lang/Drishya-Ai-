@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.drishya.engine.GeminiConfig
 import com.example.drishya.model.AppLanguage
 import com.example.drishya.model.BrandKit
 import com.example.drishya.model.FreeSourcesConfig
@@ -24,6 +25,8 @@ class PreferencesRepository(private val context: Context) {
         val UI_LANGUAGE = stringPreferencesKey("ui_language")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val GEMINI_TEXT_MODEL = stringPreferencesKey("gemini_text_model")
+        val GEMINI_TTS_MODEL = stringPreferencesKey("gemini_tts_model")
         val PEXELS_API_KEY = stringPreferencesKey("pexels_api_key")
         val PIXABAY_API_KEY = stringPreferencesKey("pixabay_api_key")
         val DEFAULT_VOICE_ID = stringPreferencesKey("default_voice_id")
@@ -52,6 +55,8 @@ class PreferencesRepository(private val context: Context) {
                 uiLanguage = AppLanguage.fromCode(p[Keys.UI_LANGUAGE]),
                 darkTheme = p[Keys.DARK_THEME] ?: false,
                 geminiApiKey = p[Keys.GEMINI_API_KEY] ?: "",
+                geminiTextModel = p[Keys.GEMINI_TEXT_MODEL]?.takeIf { it.isNotBlank() } ?: GeminiConfig.TEXT_MODEL,
+                geminiTtsModel = p[Keys.GEMINI_TTS_MODEL]?.takeIf { it.isNotBlank() } ?: GeminiConfig.TTS_MODEL,
                 pexelsApiKey = p[Keys.PEXELS_API_KEY] ?: "",
                 pixabayApiKey = p[Keys.PIXABAY_API_KEY] ?: "",
                 defaultVoiceId = p[Keys.DEFAULT_VOICE_ID] ?: "Charon",
@@ -116,6 +121,17 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.BRAND_FONT] = brandKit.fontName
             it[Keys.BRAND_WATERMARK] = brandKit.watermarkEnabled
         }
+    }
+
+    suspend fun saveGeminiModels(textModel: String, ttsModel: String) {
+        context.drishyaDataStore.edit {
+            it[Keys.GEMINI_TEXT_MODEL] = GeminiConfig.normalizeModelName(textModel).ifBlank { GeminiConfig.TEXT_MODEL }
+            it[Keys.GEMINI_TTS_MODEL] = GeminiConfig.normalizeModelName(ttsModel).ifBlank { GeminiConfig.TTS_MODEL }
+        }
+    }
+
+    suspend fun resetGeminiModels() {
+        saveGeminiModels(GeminiConfig.TEXT_MODEL, GeminiConfig.TTS_MODEL)
     }
 
     suspend fun saveFreeSources(config: FreeSourcesConfig) {

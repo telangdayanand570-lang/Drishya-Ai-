@@ -28,12 +28,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.drishya.engine.GeminiConfig
 import com.example.drishya.i18n.DrishyaStrings
 import com.example.drishya.model.AppLanguage
 import com.example.drishya.model.DrishyaVoices
 import com.example.drishya.ui.components.DrishyaAvatar
 import com.example.drishya.ui.components.DrishyaGradientButton
 import com.example.drishya.viewmodel.DrishyaViewModel
+import com.example.drishya.viewmodel.GeminiKeyTestUiState
 import com.example.ui.theme.*
 
 @Composable
@@ -42,10 +44,13 @@ fun ProfileScreen(
     strings: DrishyaStrings
 ) {
     val prefs by viewModel.preferences.collectAsState()
+    val keyTestState by viewModel.geminiKeyTestState.collectAsState()
     val context = LocalContext.current
 
     var editableName by remember(prefs.userName) { mutableStateOf(prefs.userName) }
     var geminiKey by remember(prefs.geminiApiKey) { mutableStateOf(prefs.geminiApiKey) }
+    var textModelInput by remember(prefs.geminiTextModel) { mutableStateOf(prefs.geminiTextModel) }
+    var ttsModelInput by remember(prefs.geminiTtsModel) { mutableStateOf(prefs.geminiTtsModel) }
     var pexelsKey by remember(prefs.pexelsApiKey) { mutableStateOf(prefs.pexelsApiKey) }
     var pixabayKey by remember(prefs.pixabayApiKey) { mutableStateOf(prefs.pixabayApiKey) }
     var showKeysPlain by remember { mutableStateOf(false) }
@@ -198,6 +203,120 @@ fun ProfileScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("profile_gemini_key_input")
                 )
+
+                // Gemini Models Configuration (under Gemini key)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Tune, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Gemini models", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = "v1beta",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedTextField(
+                            value = textModelInput,
+                            onValueChange = { textModelInput = it },
+                            label = { Text("Text model") },
+                            placeholder = { Text(GeminiConfig.TEXT_MODEL) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("profile_text_model_input")
+                        )
+                        OutlinedTextField(
+                            value = ttsModelInput,
+                            onValueChange = { ttsModelInput = it },
+                            label = { Text("Voice model") },
+                            placeholder = { Text(GeminiConfig.TTS_MODEL) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("profile_voice_model_input")
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.testGeminiApiKey(geminiKey) },
+                                enabled = keyTestState !is GeminiKeyTestUiState.Testing,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).testTag("profile_test_key_btn")
+                            ) {
+                                if (keyTestState is GeminiKeyTestUiState.Testing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = CrimsonPrimary
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Testing...", style = MaterialTheme.typography.labelMedium)
+                                } else {
+                                    Icon(Icons.Rounded.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Test key", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    textModelInput = GeminiConfig.TEXT_MODEL
+                                    ttsModelInput = GeminiConfig.TTS_MODEL
+                                    viewModel.resetGeminiModels()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).testTag("profile_reset_models_btn")
+                            ) {
+                                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Reset to default", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        when (val st = keyTestState) {
+                            is GeminiKeyTestUiState.Result -> {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (st.ok) AccentGreen.copy(alpha = 0.14f) else CrimsonSoftBg,
+                                    modifier = Modifier.fillMaxWidth().testTag("profile_test_key_result")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (st.ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = if (st.ok) AccentGreen else CrimsonDeep,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = st.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (st.ok) MaterialTheme.colorScheme.onSurface else CrimsonDeep
+                                        )
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = pexelsKey,
                     onValueChange = { pexelsKey = it },
@@ -222,7 +341,10 @@ fun ProfileScreen(
                 DrishyaGradientButton(
                     text = "Save Keys Locally",
                     icon = Icons.Rounded.Save,
-                    onClick = { viewModel.saveApiKeys(geminiKey, pexelsKey, pixabayKey) },
+                    onClick = {
+                        viewModel.saveApiKeys(geminiKey, pexelsKey, pixabayKey)
+                        viewModel.saveGeminiModels(textModelInput, ttsModelInput)
+                    },
                     testTagName = "profile_save_keys_btn"
                 )
 

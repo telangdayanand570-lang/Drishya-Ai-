@@ -362,6 +362,8 @@ data class UserPreferences(
     val uiLanguage: AppLanguage = AppLanguage.ENGLISH,
     val darkTheme: Boolean = false,
     val geminiApiKey: String = "",
+    val geminiTextModel: String = com.example.drishya.engine.GeminiConfig.TEXT_MODEL,
+    val geminiTtsModel: String = com.example.drishya.engine.GeminiConfig.TTS_MODEL,
     val pexelsApiKey: String = "",
     val pixabayApiKey: String = "",
     val defaultVoiceId: String = "Charon",

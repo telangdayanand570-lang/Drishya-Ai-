@@ -22,6 +22,24 @@ import java.util.concurrent.TimeUnit
 
 class MissingApiKeyException(val provider: String) : Exception("Missing $provider API key")
 class RateLimitException(message: String) : Exception(message)
+class GeminiHttpException(
+    val statusCode: Int,
+    val modelName: String,
+    val apiReason: String,
+    override val message: String
+) : Exception(message)
+
+data class GeminiModelInfo(
+    val name: String,
+    val supportedMethods: List<String>
+)
+
+data class GeminiKeyTestResult(
+    val ok: Boolean,
+    val message: String,
+    val detectedTextModel: String? = null,
+    val detectedTtsModel: String? = null
+)
 
 data class TranscriptSegment(
     val startMs: Long,
@@ -40,6 +58,124 @@ class GeminiEngine(private val context: Context) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val ttsCacheDir: File by lazy {
         File(context.filesDir, "tts_cache").apply { mkdirs() }
+    }
+    private val modelCachePrefs by lazy {
+        context.getSharedPreferences("drishya_gemini_model_cache", Context.MODE_PRIVATE)
+    }
+
+    @Volatile
+    private var configuredTextModel: String = GeminiConfig.TEXT_MODEL
+
+    @Volatile
+    private var configuredTtsModel: String = GeminiConfig.TTS_MODEL
+
+    @Volatile
+    private var cachedModelsKey: String = ""
+
+    @Volatile
+    private var cachedModelsTimestampMs: Long = 0L
+
+    @Volatile
+    private var cachedModelsList: List<GeminiModelInfo> = emptyList()
+
+    var onModelAutoRecovered: ((isTts: Boolean, recoveredModel: String) -> Unit)? = null
+    var onStatusHint: ((String) -> Unit)? = null
+
+    fun setConfiguredModels(textModel: String, ttsModel: String) {
+        configuredTextModel = GeminiConfig.normalizeModelName(textModel).ifBlank { GeminiConfig.TEXT_MODEL }
+        configuredTtsModel = GeminiConfig.normalizeModelName(ttsModel).ifBlank { GeminiConfig.TTS_MODEL }
+        modelCachePrefs.edit()
+            .putString("text_model", configuredTextModel)
+            .putString("tts_model", configuredTtsModel)
+            .apply()
+    }
+
+    fun currentTextModel(): String {
+        val local = configuredTextModel.ifBlank {
+            modelCachePrefs.getString("text_model", null).orEmpty()
+        }
+        return GeminiConfig.normalizeModelName(local).ifBlank { GeminiConfig.TEXT_MODEL }
+    }
+
+    fun currentTtsModel(): String {
+        val local = configuredTtsModel.ifBlank {
+            modelCachePrefs.getString("tts_model", null).orEmpty()
+        }
+        return GeminiConfig.normalizeModelName(local).ifBlank { GeminiConfig.TTS_MODEL }
+    }
+
+    suspend fun testApiKey(apiKey: String): GeminiKeyTestResult = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            return@withContext GeminiKeyTestResult(
+                ok = false,
+                message = "API key invalid or not allowed (empty key)"
+            )
+        }
+        try {
+            val models = listAvailableModels(cleanKey, forceRefresh = true)
+            val bestText = pickBestModel(models, isTts = false)
+            val bestTts = pickBestModel(models, isTts = true)
+            val summary = buildString {
+                append("OK · ${models.size} models available")
+                if (!bestText.isNullOrBlank()) append(" · Text: $bestText")
+                if (!bestTts.isNullOrBlank()) append(" · Voice: $bestTts")
+            }
+            GeminiKeyTestResult(
+                ok = true,
+                message = summary,
+                detectedTextModel = bestText,
+                detectedTtsModel = bestTts
+            )
+        } catch (e: Exception) {
+            GeminiKeyTestResult(
+                ok = false,
+                message = e.message ?: "Could not verify Gemini API key"
+            )
+        }
+    }
+
+    suspend fun fetchAvailableVoices(apiKey: String): List<VoiceOption> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) return@withContext DrishyaVoices.all
+        runCatching {
+            val req = Request.Builder()
+                .url(GeminiConfig.voicesUrl(cleanKey))
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching DrishyaVoices.all
+                val body = resp.body?.string().orEmpty()
+                val arr = JSONObject(body).optJSONArray("voices") ?: return@runCatching DrishyaVoices.all
+                if (arr.length() == 0) return@runCatching DrishyaVoices.all
+                val knownById = DrishyaVoices.all.associateBy { it.id.lowercase() }
+                val out = mutableListOf<VoiceOption>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val rawName = item.optString("name").ifBlank { item.optString("voiceName") }
+                        .substringAfterLast("/")
+                        .trim()
+                    if (rawName.isBlank()) continue
+                    val existing = knownById[rawName.lowercase()]
+                    if (existing != null) {
+                        out.add(existing)
+                    } else {
+                        val genderRaw = item.optString("gender", "").lowercase()
+                        val gender = if (genderRaw.contains("female")) "Female" else "Male"
+                        out.add(
+                            VoiceOption(
+                                id = rawName,
+                                displayName = rawName,
+                                gender = gender,
+                                tone = item.optString("description", "Gemini TTS voice"),
+                                suggestedLanguages = listOf("en", "mr", "hi")
+                            )
+                        )
+                    }
+                }
+                if (out.isNotEmpty()) out else DrishyaVoices.all
+            }
+        }.getOrDefault(DrishyaVoices.all)
     }
 
     suspend fun extractArticleFromUrl(url: String): String = withContext(Dispatchers.IO) {
@@ -204,8 +340,8 @@ class GeminiEngine(private val context: Context) {
                 })
             }
 
-            val responseText = executeGeminiWithRetry(
-                url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey",
+            val responseText = executeTextWithAutoRecovery(
+                apiKey = apiKey,
                 bodyJson = bodyJson
             )
             val parsed = parseTranscriptSegments(responseText, timeOffsetMs)
@@ -311,8 +447,8 @@ class GeminiEngine(private val context: Context) {
             })
         }
 
-        val respObj = executeGeminiRawJsonWithRetry(
-            url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$apiKey",
+        val respObj = executeTtsWithAutoRecovery(
+            apiKey = apiKey,
             bodyJson = bodyJson
         )
         val candidates = respObj.optJSONArray("candidates")
@@ -485,14 +621,11 @@ class GeminiEngine(private val context: Context) {
                 })
             }
         }
-        return executeGeminiWithRetry(
-            url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey",
-            bodyJson = bodyJson
-        )
+        return executeTextWithAutoRecovery(apiKey = apiKey, bodyJson = bodyJson)
     }
 
-    private suspend fun executeGeminiWithRetry(url: String, bodyJson: JSONObject): String {
-        val obj = executeGeminiRawJsonWithRetry(url, bodyJson)
+    private suspend fun executeTextWithAutoRecovery(apiKey: String, bodyJson: JSONObject): String {
+        val obj = executeModelWithAutoRecovery(apiKey = apiKey, isTts = false, bodyJson = bodyJson)
         val text = obj.optJSONArray("candidates")
             ?.optJSONObject(0)
             ?.optJSONObject("content")
@@ -504,7 +637,210 @@ class GeminiEngine(private val context: Context) {
         return text
     }
 
-    private suspend fun executeGeminiRawJsonWithRetry(url: String, bodyJson: JSONObject): JSONObject =
+    private suspend fun executeTtsWithAutoRecovery(apiKey: String, bodyJson: JSONObject): JSONObject {
+        val tried = mutableSetOf<String>()
+        val primary = currentTtsModel()
+        tried.add(primary)
+        try {
+            return executeModelWithAutoRecovery(apiKey = apiKey, isTts = true, bodyJson = bodyJson)
+        } catch (primaryErr: Exception) {
+            // Do not mask auth or rate-limit errors with fallback loops
+            if (primaryErr is RateLimitException ||
+                (primaryErr is GeminiHttpException && primaryErr.statusCode in setOf(400, 401, 403))
+            ) {
+                throw primaryErr
+            }
+            // Try configured TTS_FALLBACK_MODEL if not already attempted
+            val fallback = GeminiConfig.normalizeModelName(GeminiConfig.TTS_FALLBACK_MODEL)
+            if (fallback !in tried) {
+                tried.add(fallback)
+                onStatusHint?.invoke("Model not available, trying another model")
+                try {
+                    val res = executeGeminiRawJsonWithRetry(
+                        modelName = fallback,
+                        url = GeminiConfig.generateContentUrl(fallback, apiKey),
+                        bodyJson = bodyJson
+                    )
+                    cacheRecoveredModel(isTts = true, modelName = fallback)
+                    return res
+                } catch (fallbackErr: Exception) {
+                    if (fallbackErr is RateLimitException ||
+                        (fallbackErr is GeminiHttpException && fallbackErr.statusCode in setOf(400, 401, 403))
+                    ) {
+                        throw fallbackErr
+                    }
+                    // Final pass: try any other TTS model discovered from ListModels
+                    val discovered = runCatching { listAvailableModels(apiKey, forceRefresh = false) }
+                        .getOrDefault(emptyList())
+                    val extraTts = rankModels(discovered, isTts = true).filter { it !in tried }
+                    for (candidate in extraTts.take(2)) {
+                        tried.add(candidate)
+                        try {
+                            val res = executeGeminiRawJsonWithRetry(
+                                modelName = candidate,
+                                url = GeminiConfig.generateContentUrl(candidate, apiKey),
+                                bodyJson = bodyJson
+                            )
+                            cacheRecoveredModel(isTts = true, modelName = candidate)
+                            return res
+                        } catch (_: Exception) {
+                            // Try next candidate
+                        }
+                    }
+                    throw fallbackErr
+                }
+            }
+            throw primaryErr
+        }
+    }
+
+    private suspend fun executeModelWithAutoRecovery(
+        apiKey: String,
+        isTts: Boolean,
+        bodyJson: JSONObject
+    ): JSONObject {
+        val initialModel = if (isTts) currentTtsModel() else currentTextModel()
+        try {
+            return executeGeminiRawJsonWithRetry(
+                modelName = initialModel,
+                url = GeminiConfig.generateContentUrl(initialModel, apiKey),
+                bodyJson = bodyJson
+            )
+        } catch (err: GeminiHttpException) {
+            if (err.statusCode != 404) throw err
+
+            onStatusHint?.invoke("Model not available, trying another model")
+            val available = runCatching { listAvailableModels(apiKey, forceRefresh = false) }
+                .getOrElse { listErr ->
+                    if (listErr is GeminiHttpException && listErr.statusCode in setOf(400, 401, 403)) {
+                        throw listErr
+                    }
+                    emptyList()
+                }
+            val recovered = pickBestModel(available, isTts = isTts, exclude = setOf(initialModel))
+                ?: throw err
+
+            cacheRecoveredModel(isTts = isTts, modelName = recovered)
+            return executeGeminiRawJsonWithRetry(
+                modelName = recovered,
+                url = GeminiConfig.generateContentUrl(recovered, apiKey),
+                bodyJson = bodyJson
+            )
+        }
+    }
+
+    private fun cacheRecoveredModel(isTts: Boolean, modelName: String) {
+        val clean = GeminiConfig.normalizeModelName(modelName)
+        if (clean.isBlank()) return
+        if (isTts) {
+            configuredTtsModel = clean
+            modelCachePrefs.edit().putString("tts_model", clean).apply()
+        } else {
+            configuredTextModel = clean
+            modelCachePrefs.edit().putString("text_model", clean).apply()
+        }
+        onModelAutoRecovered?.invoke(isTts, clean)
+    }
+
+    private suspend fun listAvailableModels(
+        apiKey: String,
+        forceRefresh: Boolean
+    ): List<GeminiModelInfo> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh &&
+            cachedModelsKey == apiKey &&
+            cachedModelsList.isNotEmpty() &&
+            (now - cachedModelsTimestampMs) < 5 * 60_000L
+        ) {
+            return@withContext cachedModelsList
+        }
+        val req = Request.Builder()
+            .url(GeminiConfig.listModelsUrl(apiKey))
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw buildGeminiHttpException(resp.code, "ListModels", bodyStr)
+            }
+            val arr = JSONObject(bodyStr).optJSONArray("models") ?: JSONArray()
+            val list = mutableListOf<GeminiModelInfo>()
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val name = GeminiConfig.normalizeModelName(m.optString("name"))
+                if (name.isBlank()) continue
+                val methods = jsonArrayStrings(m.optJSONArray("supportedGenerationMethods"))
+                list.add(GeminiModelInfo(name = name, supportedMethods = methods))
+            }
+            cachedModelsKey = apiKey
+            cachedModelsTimestampMs = now
+            cachedModelsList = list
+            list
+        }
+    }
+
+    private fun pickBestModel(
+        models: List<GeminiModelInfo>,
+        isTts: Boolean,
+        exclude: Set<String> = emptySet()
+    ): String? {
+        return rankModels(models, isTts).firstOrNull { it !in exclude }
+    }
+
+    private fun rankModels(models: List<GeminiModelInfo>, isTts: Boolean): List<String> {
+        val supportsGenerate = models.filter { m ->
+            m.supportedMethods.isEmpty() ||
+                m.supportedMethods.any { it.equals("generateContent", ignoreCase = true) }
+        }
+        val filtered = if (isTts) {
+            supportsGenerate.filter { it.name.contains("tts", ignoreCase = true) }
+        } else {
+            val flashModels = supportsGenerate.filter { m ->
+                val lower = m.name.lowercase()
+                lower.contains("flash") &&
+                    !lower.contains("tts") &&
+                    !lower.contains("embedding") &&
+                    !lower.contains("imagen") &&
+                    !lower.contains("audio") &&
+                    !lower.contains("image") &&
+                    !lower.contains("live")
+            }
+            flashModels.ifEmpty {
+                supportsGenerate.filter { m ->
+                    val lower = m.name.lowercase()
+                    lower.contains("gemini") &&
+                        !lower.contains("tts") &&
+                        !lower.contains("embedding") &&
+                        !lower.contains("imagen")
+                }
+            }
+        }
+        return filtered
+            .sortedByDescending { modelRecencyScore(it.name, isTts) }
+            .map { it.name }
+            .distinct()
+    }
+
+    private fun modelRecencyScore(name: String, isTts: Boolean): Double {
+        val lower = name.lowercase()
+        val versionMatch = Regex("gemini-(\\d+)(?:\\.(\\d+))?").find(lower)
+        val major = versionMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val minor = versionMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+        var score = major * 100.0 + minor * 10.0
+        if (lower.contains("flash")) score += 4.0
+        if (!lower.contains("lite")) score += 2.0
+        if (!lower.contains("exp") && !lower.contains("experimental")) score += 1.0
+        if (!lower.contains("preview")) score += 0.5
+        if (isTts && lower.contains("tts")) score += 5.0
+        if (lower.endsWith("-latest")) score += 0.25
+        return score
+    }
+
+    private suspend fun executeGeminiRawJsonWithRetry(
+        modelName: String,
+        url: String,
+        bodyJson: JSONObject
+    ): JSONObject =
         withContext(Dispatchers.IO) {
             var attempt = 0
             var backoffMs = 1500L
@@ -520,32 +856,76 @@ class GeminiEngine(private val context: Context) {
                         if (resp.isSuccessful) {
                             return@withContext JSONObject(bodyStr)
                         }
-                        if (resp.code == 429 || resp.code == 503) {
-                            lastError = RateLimitException("Rate limited (HTTP ${resp.code}). Tap Retry in a moment.")
-                            attempt++
-                            delay(backoffMs)
-                            backoffMs *= 2
-                        } else if (resp.code == 400 || resp.code == 401 || resp.code == 403) {
-                            val msg = runCatching {
-                                JSONObject(bodyStr).optJSONObject("error")?.optString("message")
-                            }.getOrNull() ?: "Invalid API key or permission denied (HTTP ${resp.code})"
-                            throw Exception(msg)
-                        } else {
-                            throw Exception("Gemini API error HTTP ${resp.code}")
+                        when (resp.code) {
+                            429 -> {
+                                val reason = extractApiReason(bodyStr)
+                                lastError = RateLimitException(
+                                    "Rate limit, retry in a minute (HTTP 429 · $modelName: $reason)"
+                                )
+                                attempt++
+                                delay(backoffMs)
+                                backoffMs *= 2
+                            }
+                            503 -> {
+                                val reason = extractApiReason(bodyStr)
+                                lastError = RateLimitException(
+                                    "Rate limit, retry in a minute (HTTP 503 · $modelName: $reason)"
+                                )
+                                attempt++
+                                delay(backoffMs)
+                                backoffMs *= 2
+                            }
+                            400, 401, 403, 404 -> {
+                                throw buildGeminiHttpException(resp.code, modelName, bodyStr)
+                            }
+                            else -> {
+                                throw buildGeminiHttpException(resp.code, modelName, bodyStr)
+                            }
                         }
                     }
                 } catch (e: RateLimitException) {
                     lastError = e
+                } catch (e: GeminiHttpException) {
+                    // Propagate 400/401/403/404 immediately (404 triggers ListModels auto-recovery)
+                    if (e.statusCode in setOf(400, 401, 403, 404) || attempt >= 2) throw e
+                    lastError = e
+                    attempt++
+                    delay(backoffMs)
+                    backoffMs *= 2
                 } catch (e: Exception) {
-                    if (attempt >= 2 || e.message?.contains("API key", ignoreCase = true) == true) throw e
+                    if (attempt >= 2) throw e
                     lastError = e
                     attempt++
                     delay(backoffMs)
                     backoffMs *= 2
                 }
             }
-            throw (lastError ?: RateLimitException("Gemini API rate limit reached."))
+            throw (lastError ?: RateLimitException("Rate limit, retry in a minute (HTTP 429 · $modelName)"))
         }
+
+    private fun extractApiReason(bodyStr: String): String {
+        val parsed = runCatching {
+            JSONObject(bodyStr).optJSONObject("error")?.optString("message")?.trim()
+        }.getOrNull()
+        val raw = if (!parsed.isNullOrBlank()) parsed else bodyStr.trim()
+        return raw.replace(Regex("\\s+"), " ").take(140).ifBlank { "Request failed" }
+    }
+
+    private fun buildGeminiHttpException(code: Int, modelName: String, bodyStr: String): GeminiHttpException {
+        val reason = extractApiReason(bodyStr)
+        val formatted = when (code) {
+            404 -> "Model not available, trying another model (HTTP 404 · $modelName: $reason)"
+            400, 401, 403 -> "API key invalid or not allowed (HTTP $code · $modelName: $reason)"
+            429 -> "Rate limit, retry in a minute (HTTP 429 · $modelName: $reason)"
+            else -> "Gemini API error HTTP $code · $modelName: $reason"
+        }
+        return GeminiHttpException(
+            statusCode = code,
+            modelName = modelName,
+            apiReason = reason,
+            message = formatted
+        )
+    }
 
     private fun parseScenesJson(raw: String, template: VideoTemplate): List<SceneItem> {
         val cleaned = stripCodeFences(raw)
