@@ -23,8 +23,47 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "Android SDK not found at $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          # Read compileSdk (including release(N) + optional minorApiLevel) and buildToolsVersion from app/build.gradle.kts
+          GRADLE_FILE="app/build.gradle.kts"
+          COMPILE_SDK="$(grep -oE 'release\([0-9]+\)' "$GRADLE_FILE" | grep -oE '[0-9]+' | head -n1 || true)"
+          if [ -z "$COMPILE_SDK" ]; then
+            COMPILE_SDK="$(grep -oE 'compileSdk[[:space:]]*=?[[:space:]]*[0-9]+' "$GRADLE_FILE" | grep -oE '[0-9]+' | head -n1 || echo '36')"
+          fi
+          MINOR_SDK="$(grep -oE 'minorApiLevel[[:space:]]*=[[:space:]]*[0-9]+' "$GRADLE_FILE" | grep -oE '[0-9]+' | head -n1 || true)"
+          if [ -n "$MINOR_SDK" ]; then
+            PLATFORM_PKG="platforms;android-${COMPILE_SDK}.${MINOR_SDK}"
+          else
+            PLATFORM_PKG="platforms;android-${COMPILE_SDK}"
+          fi
+
+          BUILD_TOOLS_VER="$(grep -oE 'buildToolsVersion[[:space:]]*=?[[:space:]]*"[^"]+"' "$GRADLE_FILE" | grep -oE '"[^"]+"' | tr -d '"' | head -n1 || true)"
+          if [ -z "$BUILD_TOOLS_VER" ]; then
+            BUILD_TOOLS_VER="${COMPILE_SDK}.0.0"
+          fi
+
+          echo "Using SDK_ROOT=$SDK_ROOT, PLATFORM_PKG=$PLATFORM_PKG, BUILD_TOOLS=build-tools;${BUILD_TOOLS_VER}"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "$PLATFORM_PKG" "build-tools;${BUILD_TOOLS_VER}"
+
+          # Write runtime local.properties so Gradle resolves sdk.dir without hardcoding paths in git
+          printf 'sdk.dir=%s\n' "$SDK_ROOT" > local.properties
 
       - name: Prepare debug keystore and env
         run: |
