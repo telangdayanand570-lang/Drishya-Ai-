@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Drishya</string>
+    <string name="logo_content_description">Drishya Logo</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_playground">Playground</string>
+    <string name="nav_profile">Profile</string>
+    <string name="action_back">Back</string>
+    <string name="action_export">Export</string>
+    <string name="action_share">Share</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_cancel">Cancel</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Drishya",
+  "description": "Mobile-first AI video maker with Script-to-Video, Audio-to-Video, dark scene editor, YouTube tools, and thumbnail studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
